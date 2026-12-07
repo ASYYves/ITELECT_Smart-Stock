@@ -1,0 +1,179 @@
+# ====================================================================
+#  Render Blueprint (render.yaml)
+#
+#  Ito ay "Infrastructure as Code" - ang buong deployment setup ay
+#  nasa code form. Pag na-upload mo ito sa root ng repo, pwede mong
+#  i-deploy gamit ang "Blueprint" na option sa Render dashboard:
+#
+#     render.com -> New + -> Blueprint -> Connect your repo
+#
+#  !!! PAALALA (nangyari na ito): ang Blueprint ay LAGING gumagawa ng
+#      BAGONG service na may bagong random URL (e.g. smart-stock-v3wy).
+#      Hindi nito ina-update ang lumang service, at hindi rin napapalitan
+#      ng APP_URL sa ibaba ang URL ng service - ang URL ay galing sa
+#      service name sa paggawa pa lang.
+#      PARA MANATILI ANG LUMANG URL: huwag gumamit ng Blueprint ulit -
+#      sa EXISTING service lang mag-"Manual Deploy > Deploy latest commit"
+#      (Dashboard > <service> > Manual Deploy).
+#
+#  NOTE: Smart-Stock now uses Supabase PostgreSQL (no SQLite).
+#  Kailangan mong i-set sa Render Dashboard > Environment:
+#    - APP_KEY (sync false, secret)
+#    - SUPABASE_DB_HOST, SUPABASE_DB_PORT, SUPABASE_DB_DATABASE,
+#      SUPABASE_DB_USERNAME, SUPABASE_DB_PASSWORD, SUPABASE_DB_SSLMODE
+#  Huwag i-commit ang SUPABASE_DB_PASSWORD sa repo.
+# ====================================================================
+
+services:
+  - type: web
+    name: Smart-Stock
+    runtime: docker
+    plan: free
+    region: singapore  # malapit sa Pilipinas; pwede mong palitan
+    branch: main
+
+    # Dockerfile sa repo root: nagbe-build ng Laravel API + React SPA
+    # (context = buong repo para maabot ang backend/ at frontend/)
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+
+    healthCheckPath: /
+    autoDeploy: true
+
+    envVars:
+      # --- Laravel essentials ---
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: LOG_CHANNEL
+        value: stderr
+
+      # --- Supabase PostgreSQL (primary, walang SQLite) ---
+      # ANG MGA VALUE DITO AY SUPABASE - HINDI local MySQL!
+      # (Kung may nag-input ng 127.0.0.1/root/3306 dito, 500 agad ang login.)
+      # PANGALAN NG KEYS: SUPABASE_DB_* - eksaktong kapareho ng sa local
+      # .env, kaya walang kalituhan. Walang naka-commit na credentials dito -
+      # ang mga `sync: false` ay hihingin lang sa Blueprint setup screen.
+      # Port 5432 = Session pooler (kaya gumagana ang auto-migrate sa boot).
+      - key: DB_CONNECTION
+        value: pgsql
+      - key: SUPABASE_DB_HOST
+        sync: false
+      - key: SUPABASE_DB_PORT
+        value: "5432"
+      - key: SUPABASE_DB_DATABASE
+        value: postgres
+      - key: SUPABASE_DB_USERNAME
+        sync: false
+      - key: SUPABASE_DB_PASSWORD
+        sync: false
+      - key: SUPABASE_DB_SSLMODE
+        value: require
+
+      # --- SESSION sa database (align sa Tech Spec; D1 / SS-198) ---
+      # SS-198: may `sessions` table migration na; auto-migrate sa boot ng
+      # container (entrypoint.sh), kaya ligtas ang database driver kahit
+      # mag-scale sa maraming instance. CACHE_STORE ay file pa rin (OK).
+      - key: SESSION_DRIVER
+        value: database
+      - key: CACHE_STORE
+        value: file
+
+      # 'null' ay VALID - Laravel registers it as the NullConnector
+      # (vendor/laravel/framework/src/Illuminate/Queue/QueueServiceProvider.php),
+      # meaning "huwag mag-enqueue, i-drop ang jobs". Ito ang pinaka-ligtas sa
+      # free plan dahil walang queue worker at hindi ka mag-hang ng jobs.
+      # ('sync' ay rin valid, pero 'null' ang default natin sa Dockerfile.)
+      - key: QUEUE_CONNECTION
+        value: "null"
+
+      # Cookies: secure lang sa HTTPS (Render's default), http-only para sa
+      # XSS, at 'lax' same-site para makapasok ang session sa POST /login
+      # pagkatapos ng redirect mula sa Cloudflare/Render edge.
+      - key: SESSION_SECURE_COOKIE
+        value: "true"
+      - key: SESSION_HTTP_ONLY
+        value: "true"
+      - key: SESSION_SAME_SITE
+        value: "lax"
+      # NOTE: huwag mag-set ng SESSION_DOMAIN. Kapag wala ito, gumagamit ang
+      # Laravel ng host ng request, kaya nananatiling wasto ang cookie kahit
+      # binago ang domain ng Render service.
+
+      # --- APP_KEY ---
+      # MAHALAGA: para manatiling valid ang mga session/encryption
+      # sa bawat deploy, i-set ang APP_KEY sa dashboard o dito.
+      # Kung blank/iwanan: auto-generate ng entrypoint sa unang boot
+      # (ok lang ito - session cookies lang ang maa-reset pag nag-redeploy
+      # nang walang key). Generate: php artisan key:generate --show
+      - key: APP_KEY
+        sync: false
+
+      # --- Gemini (OpenAI-compatible) - PRIMARY AI product field suggestions ---
+      # Ginagamit ng Add-product modal (Item Code / Category / Price tips).
+      # Base URL + models ay hindi secrets, kaya naka-prefill dito.
+      # Ang API key lang ang secret (`sync: false` - hinihingi lang sa
+      # Blueprint screen, hindi naka-commit). Kopyahin mula sa backend/.env
+      # (GEMINI_API_KEY) o sa Google AI Studio.
+      # NOTE: gemini-2.5-flash-lite ay tinanggal - 404 na ito sa Google.
+      - key: GEMINI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: GEMINI_MODELS
+        value: gemini-3.5-flash-lite,gemini-3.1-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
+
+      # --- Ollama (OpenAI-compatible) - AI product field suggestions ---
+      # Ginagamit ng Add-product modal (Item Code / Category / Price tips).
+      # Base URL + models ay hindi secrets, kaya naka-prefill dito.
+      # Ang API key lang ang secret (`sync: false` - hinihingi lang sa
+      # Blueprint screen, hindi naka-commit). Kopyahin mula sa backend/.env
+      # (OLLAMA_API_KEY) o sa ollama.com account settings.
+      - key: OLLAMA_BASE_URL
+        value: https://ollama.com/v1
+      - key: OLLAMA_MODELS
+        value: gemma4:31b-cloud,gpt-oss:20b-cloud,gpt-oss:120b-cloud,deepseek-v3.1:671b-cloud,glm-5.3-flash-cloud
+      - key: OLLAMA_API_KEY
+        sync: false
+
+      # --- Brevo email (SS-120 / D3) ---
+      # PRIMARY: BREVO_API_KEY (xkeysib-...) -> Brevo /v3/smtp/email REST API.
+      # FALLBACK: MAIL_USERNAME + MAIL_PASSWORD (xsmtpsib-...) -> SMTP relay.
+      # Kapag naka-set, reset link ay ie-email at ang raw token ay HINDI
+      # ibabalik sa JSON response. Sender email ay kailangang verified sa Brevo.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_MAILER
+        value: smtp
+      - key: MAIL_SCHEME
+        value: smtp
+      - key: MAIL_HOST
+        value: smtp-relay.brevo.com
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: BREVO_FROM_EMAIL
+        value: jjjjema098@gmail.com
+      - key: BREVO_FROM_NAME
+        value: Smart-Stock
+
+      # --- Xendit GCash Sandbox (POS Checkout) ---
+      # Test Mode secret key (xnd_development_...) from Xendit Dashboard.
+      - key: XENDIT_SECRET_KEY
+        sync: false
+
+      # APP_URL should match the deployed domain so Laravel generates
+      # fully-qualified HTTPS URLs (forms, links, redirects).
+      # NOTE: ito ay DITO lang sa service na ito tama kung iyon ang
+      # pinapa-deploy mo. Hindi nito kontrolado ang URL ng service -
+      # tingnan ang PAALALA sa taas. I-edit kung nagiba ang service.
+      - key: APP_URL
+        value: https://smart-stock-yz7c.onrender.com
+      # Emailed reset links open the SPA. Production serves SPA + API from
+      # the same service, so this matches APP_URL. Local .env uses :5173.
+      - key: FRONTEND_URL
+        value: https://smart-stock-yz7c.onrender.com
