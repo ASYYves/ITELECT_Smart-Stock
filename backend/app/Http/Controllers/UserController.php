@@ -154,21 +154,13 @@ class UserController extends Controller
             ], 422);
         }
 
-        $presented = $this->present($user);
+        $user->update(['is_active' => false]);
 
         ActivityLogger::safe(fn () => ActivityLogger::userDeactivated($request->user(), $user));
 
-        try {
-            $user->delete();
-        } catch (\Illuminate\Database\QueryException) {
-            return response()->json([
-                'message' => 'Could not delete account because it has linked sales history.',
-            ], 422);
-        }
-
         return response()->json([
-            'message' => 'Account permanently deleted.',
-            'user'    => $presented,
+            'message' => 'Account deactivated.',
+            'user'    => $this->present($user->fresh()),
         ]);
     }
 
